@@ -5,3 +5,11 @@ dist
 npm-debug.log*
 server.log
 server.err.log
+
+# Local browser state and credentials must never be committed
+.env.*
+!.env.example
+edge-*/
+*.log
+playwright-report/
+test-results/
