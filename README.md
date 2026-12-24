@@ -54,3 +54,10 @@ npm start
 
 `npm start` previews the built React app only. There is no local proxy layer in the client.
 
+
+### Local development
+Run `npm ci`, then `npm run dev` or `npm run build`. The build no longer runs
+a script that silently rewrites the source; those fixes are committed in the
+source itself. Use configured merchant wallets only. A delayed SMS leaves a
+payment pending, not failed; check the existing request rather than paying again.
+Keep environment files, browser profiles and logs outside version control.

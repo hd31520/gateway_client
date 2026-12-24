@@ -1,5 +1,5 @@
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
@@ -767,11 +767,10 @@ function Landing({ hasClientSession, hasAdminSession, onOpenPortal, onOpenAdmin,
       </header>
 
       <section id="home" className="hero-section">
-        <LineBurst />
         <div className="hero-copy">
           <p className="eyebrow">Payment automation for Bangladesh</p>
-          <h1>Effortlessly manage customers with payment automation.</h1>
-          <p>Experience efficient and secure payment solutions for your business with Android SMS forwarding, transaction verification, and developer APIs.</p>
+          <h1>Accept payments. Verify them automatically.</h1>
+          <p>Connect your mobile wallet to your website. GatewayFlow matches incoming payment SMS with customer orders and records the result in your dashboard.</p>
           <div className="button-row">
             <button type="button" onClick={onOpenPortal}>Open Portal</button>
             {hasAdminSession ? <button type="button" className="ghost-button" onClick={onOpenAdmin}>Operations</button> : null}
@@ -925,7 +924,6 @@ function Portal(props) {
       {token ? (
         <aside className="portal-sidebar">
           <button type="button" className="brand sidebar-brand" onClick={onHome}><span>G</span>GatewayFlow</button>
-          <div className="theme-pill">merchant suite</div>
           <nav>
             {sidebarItems.map((item) => {
               const route = viewPath('portal', item);
@@ -948,7 +946,7 @@ function Portal(props) {
       ) : null}
       <section className="portal-main">
         <header className="portal-topbar">
-          <div><p className="eyebrow">Dashboard</p><h1>{token ? activeMenu : 'Account Login'}</h1></div>
+          <div><h1>{token ? activeMenu : 'Sign in'}</h1></div>
           <div className="portal-actions">
             {token ? <button type="button" className="ghost-button" onClick={props.onRefresh}>Refresh</button> : null}
             {token ? <button type="button" className="danger-button" onClick={() => onLogout(true)}>Logout</button> : <button type="button" onClick={onHome}>Home</button>}
@@ -1481,7 +1479,7 @@ function DashboardContent(props) {
 function WalletCard({ label, value, sub, tone }) { return <article className={`wallet-card ${tone}`}><span>{label}</span><strong>{value}</strong>{sub ? <small>{sub}</small> : null}</article>; }
 function MiniStat({ label, value, sub }) { return <article className="mini-stat-card"><span>{label}</span><strong>{value}</strong><small>{sub}</small></article>; }
 
-function OverviewContent({ client, websites, stats, portalData, websiteMessage, checkoutMessage, response, onAddWebsite, onRenewWebsite, onVerifyPayment, onPollPaymentStatus }) {
+function OverviewContent({ client, websites, stats, portalData, websiteMessage, checkoutMessage, response, onAddWebsite, onRenewWebsite, onEditWebsite, onVerifyPayment, onPollPaymentStatus }) {
   const merchantItems = portalData.merchantHistory?.length ? portalData.merchantHistory : portalData.transactions;
   return (
     <>
@@ -1815,13 +1813,28 @@ function checkoutWalletOptions(site) {
 }
 
 function CheckoutForm({ websites, onSubmit, onPollStatus, message }) {
-  const [form, setForm] = useState({ websiteId: '', orderId: `ORDER-${Date.now().toString().slice(-6)}`, amount: '500', payerNumber: '', sellerName: '', buyerName: '', returnUrl: '' });
+  const [form, setForm] = useState({ websiteId: '', orderId: `ORDER-${Date.now().toString(36).toUpperCase()}`, amount: '', payerNumber: '', sellerName: '', buyerName: '', returnUrl: '' });
   const [popupOpen, setPopupOpen] = useState(false);
   const [popupStep, setPopupStep] = useState('methods');
   const [selectedWalletId, setSelectedWalletId] = useState('');
   const [countdown, setCountdown] = useState(120);
   const [popupMessage, setPopupMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const popupRunRef = useRef(0);
+  const [requestId, setRequestId] = useState('');
+  const [copied, setCopied] = useState(false);
+  useEffect(() => () => { popupRunRef.current += 1; }, []);
+  function closePopup() {
+    popupRunRef.current += 1;
+    setPopupOpen(false);
+    setSubmitting(false);
+  }
+  useEffect(() => {
+    if (!popupOpen) return undefined;
+    const onKey = (event) => { if (event.key === 'Escape') closePopup(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [popupOpen]);
   useEffect(() => { if (!form.websiteId && websites[0]?.id) setForm((current) => ({ ...current, websiteId: websites[0].id })); }, [websites, form.websiteId]);
   function update(field, value) { setForm((current) => ({ ...current, [field]: value })); }
   const selectedWebsite = websites.find((site) => site.id === form.websiteId);
@@ -1834,89 +1847,157 @@ function CheckoutForm({ websites, onSubmit, onPollStatus, message }) {
   }, [popupOpen, selectedWalletId, walletOptions]);
   useEffect(() => {
     if (!popupOpen || popupStep !== 'waiting') return undefined;
+
+    const runId = popupRunRef.current;
     setCountdown(120);
+
     const timer = window.setInterval(() => {
       setCountdown((current) => {
+        if (popupRunRef.current !== runId) {
+          window.clearInterval(timer);
+          return current;
+        }
+
         if (current <= 1) {
           window.clearInterval(timer);
-          setPopupStep('failed');
-          setPopupMessage('Payment failed. No matching Android SMS arrived within 2 minutes.');
+          popupRunRef.current += 1;
+          setPopupStep('pending');
+          setSubmitting(false);
+          setPopupMessage('No confirmation yet. Do not send another payment. You can check the same request again.');
           return 0;
         }
+
         return current - 1;
       });
     }, 1000);
+
     return () => window.clearInterval(timer);
   }, [popupOpen, popupStep]);
-  async function waitForServerConfirmation(requestId) {
+  async function waitForServerConfirmation(requestId, runId) {
     if (!requestId || !onPollStatus) return null;
+
     for (let attempt = 0; attempt < 60; attempt += 1) {
+      if (popupRunRef.current !== runId) return null;
+
       await new Promise((resolve) => window.setTimeout(resolve, 2000));
+
+      if (popupRunRef.current !== runId) return null;
+
       const data = await onPollStatus({ websiteId: form.websiteId, requestId });
       const status = String(data?.status || '').toLowerCase();
       if (['verified', 'manual_accepted', 'already_verified'].includes(status)) return data;
       if (['failed', 'rejected', 'expired'].includes(status)) return { success: false, error: data?.message || data?.error || 'Payment failed.', ...data };
     }
-    return { success: false, error: 'Payment failed. No matching Android SMS arrived within 2 minutes.' };
+
+    return { success: true, status: 'pending_sms', message: 'No confirmation yet. Do not pay again. Check the same request later.' };
   }
   function openPopup() {
+    popupRunRef.current += 1;
     setPopupStep('methods');
+    setRequestId('');
+    setSelectedWalletId('');
+    setCopied(false);
     setPopupMessage('');
     setSubmitting(false);
     setPopupOpen(true);
   }
   async function submitPopup() {
+    const runId = popupRunRef.current + 1;
+    popupRunRef.current = runId;
+
     setSubmitting(true);
     setPopupStep('waiting');
     setPopupMessage('Android SMS listener is waiting for sender number, amount, and receive time match.');
-    const result = await onSubmit({ ...form, payerNumber: cleanPayerNumber, paymentTime: new Date().toISOString(), walletProvider: selectedWallet?.provider || selectedWallet?.id, receiverNumber: selectedWallet?.number || '' });
-    setSubmitting(false);
-    if (!result?.success) {
-      setPopupStep('failed');
-      setPopupMessage(result?.error || result?.message || 'Payment verification failed.');
-      return;
-    }
-    const status = String(result.status || '').toLowerCase();
-    if (['verified', 'manual_accepted', 'already_verified'].includes(status)) {
-      setPopupStep('success');
-      setPopupMessage(paymentVerificationMessage(result));
-    } else {
-      setPopupMessage(result.message || 'Waiting for Android SMS confirmation. This popup will fail after 2 minutes without a matching SMS.');
+
+    try {
+      const result = await onSubmit({
+        ...form,
+        payerNumber: cleanPayerNumber,
+        paymentTime: new Date().toISOString(),
+        walletProvider: selectedWallet?.provider || selectedWallet?.id,
+        receiverNumber: selectedWallet?.number || ''
+      });
+
+      if (popupRunRef.current !== runId) return;
+
+      if (!result?.success) {
+        setPopupStep('failed');
+        setPopupMessage(result?.error || result?.message || 'Payment verification failed.');
+        return;
+      }
+
+      const status = String(result.status || '').toLowerCase();
+      if (['verified', 'manual_accepted', 'already_verified'].includes(status)) {
+        setPopupStep('success');
+        setPopupMessage(paymentVerificationMessage(result));
+        return;
+      }
+
+      setPopupMessage('Waiting for confirmation from the merchant’s SMS receiver.');
       const requestId = result.pendingVerification?.id || result.requestId;
-      const finalResult = await waitForServerConfirmation(requestId);
-      if (!finalResult || popupStep === 'failed') return;
+      setRequestId(requestId || '');
+      const finalResult = await waitForServerConfirmation(requestId, runId);
+
+      if (popupRunRef.current !== runId || !finalResult) return;
+
       if (finalResult.success && ['verified', 'manual_accepted', 'already_verified'].includes(String(finalResult.status || '').toLowerCase())) {
         setPopupStep('success');
         setPopupMessage(paymentVerificationMessage(finalResult));
       } else {
-        setPopupStep('failed');
+        setPopupStep(finalResult.status === 'pending_sms' ? 'pending' : 'failed');
         setPopupMessage(finalResult.error || finalResult.message || 'Payment failed.');
       }
+    } catch (error) {
+      if (popupRunRef.current === runId) {
+        setPopupStep('failed');
+        setPopupMessage(error?.message || 'Payment verification failed.');
+      }
+    } finally {
+      if (popupRunRef.current === runId) {
+        setSubmitting(false);
+      }
+    }
+  }
+  async function checkAgain() {
+    if (!requestId || submitting) return;
+    const runId = popupRunRef.current;
+    setSubmitting(true);
+    try {
+      const result = await onPollStatus({ websiteId: form.websiteId, requestId });
+      if (popupRunRef.current !== runId) return;
+      if (result?.success && ['verified', 'already_verified', 'manual_accepted'].includes(result.status)) {
+        setPopupStep('success');
+        setPopupMessage(paymentVerificationMessage(result));
+      } else setPopupMessage(result?.message || result?.error || 'Confirmation is still pending. Please check again.');
+    } catch {
+      if (popupRunRef.current === runId) setPopupMessage('Unable to check status. Please try again.');
+    } finally {
+      if (popupRunRef.current === runId) setSubmitting(false);
     }
   }
   const minuteText = `${Math.floor(countdown / 60)}:${String(countdown % 60).padStart(2, '0')}`;
   return (
     <form className="panel form-card checkout-card" onSubmit={(event) => { event.preventDefault(); openPopup(); }}>
-      <p className="eyebrow">Payment Link</p><h2>Demo Payment</h2>
+      <h2>Test checkout</h2><p className="muted">Choose a configured website and enter an order amount. Verification uses real incoming SMS; do not send money just to preview.</p>
       <label htmlFor="checkoutWebsite">Website</label><select id="checkoutWebsite" value={form.websiteId} onChange={(event) => update('websiteId', event.target.value)} required>{websites.length ? websites.map((site) => <option key={site.id} value={site.id}>{site.domain} ({site.subscriptionStatus})</option>) : <option value="">Add a website first</option>}</select>
       <label htmlFor="orderId">Order ID</label><input id="orderId" value={form.orderId} onChange={(event) => update('orderId', event.target.value)} required />
       <label htmlFor="sellerName">Seller name</label><input id="sellerName" value={form.sellerName} onChange={(event) => update('sellerName', event.target.value)} placeholder="Merchant or seller name" />
       <label htmlFor="buyerName">Buyer name</label><input id="buyerName" value={form.buyerName} onChange={(event) => update('buyerName', event.target.value)} placeholder="Customer name" />
-      <label htmlFor="amount">Amount</label><input id="amount" type="number" min="1" step="0.01" value={form.amount} onChange={(event) => update('amount', event.target.value)} required />
+      <label htmlFor="amount">Amount</label><input id="amount" type="number" min="1" step="0.01" placeholder="0.00" value={form.amount} onChange={(event) => update('amount', event.target.value)} required />
       <label htmlFor="returnUrl">Return URL</label><input id="returnUrl" value={form.returnUrl} placeholder="https://shop.com/order-return" onChange={(event) => update('returnUrl', event.target.value)} />
-      <button type="submit" disabled={!websites.length}>Open Payment Popup</button><Message text={message} />
+      <button type="submit" disabled={!canContinue || !(Number(form.amount) > 0)}>Preview checkout</button><Message text={message} />
       {popupOpen ? (
         <div className="checkout-popup-backdrop" role="dialog" aria-modal="true" aria-labelledby="checkoutPopupTitle">
           <div className={`checkout-popup gateway-wallet-${selectedWallet?.tone || 'pink'}`}>
-            <button type="button" className="checkout-popup-close" onClick={() => setPopupOpen(false)} aria-label="Close payment popup">x</button>
-            <div className="checkout-browserbar"><span /><span /><span /><strong>Secured by GatewayFlow</strong></div>
+            <button type="button" className="checkout-popup-close" onClick={closePopup} aria-label="Close payment popup">×</button>
+            <div className="checkout-browserbar"><strong>GatewayFlow checkout</strong></div>
             <div className="checkout-popup-header">
-              <div><p className="eyebrow">GatewayFlow Checkout</p><h2 id="checkoutPopupTitle">{selectedWebsite?.name || selectedWebsite?.domain || 'Merchant payment'}</h2></div>
+              <div><p className="eyebrow">Pay to</p><h2 id="checkoutPopupTitle">{selectedWebsite?.name || selectedWebsite?.domain || 'Merchant payment'}</h2></div>
               <strong>{formatMoney(form.amount)}</strong>
             </div>
             {popupStep === 'methods' ? (
               <div className="gateway-step">
-                <p className="checkout-popup-note">Select the payment system enabled for this brand. No TrxID is required in this checkout.</p>
+                <p className="checkout-popup-note">Choose a payment method. You will pay using your own wallet app.</p>
                 <div className="checkout-wallet-grid">
                   {walletOptions.map((wallet) => (
                     <button type="button" key={wallet.id} className={`checkout-wallet-option ${selectedWallet?.id === wallet.id ? 'active' : ''}`} onClick={() => { setSelectedWalletId(wallet.id); setPopupStep('walletPhone'); }} disabled={!wallet.number}>
@@ -1933,8 +2014,8 @@ function CheckoutForm({ websites, onSubmit, onPollStatus, message }) {
               <div className="gateway-step wallet-entry-step">
                 <div className="wallet-brand-head"><span className={`wallet-icon large ${selectedWallet?.tone}`}>{selectedWallet?.icon}</span><div><strong>{selectedWallet?.label} {selectedWallet?.action}</strong><small>{selectedWebsite?.domain || 'Merchant website'}</small></div><b>{formatMoney(form.amount)}</b></div>
                 <label htmlFor="payerNumber">Your {selectedWallet?.label} account number</label>
-                <input id="payerNumber" value={form.payerNumber} inputMode="tel" maxLength={14} placeholder="01XXXXXXXXX" onChange={(event) => update('payerNumber', event.target.value.replace(/\D/g, ''))} required />
-                <div className="checkout-popup-actions"><button type="button" className="ghost-button" onClick={() => setPopupStep('methods')}>Back</button><button type="button" disabled={cleanPayerNumber.length < 10} onClick={() => setPopupStep('instructions')}>Next</button></div>
+                <input id="payerNumber" value={form.payerNumber} inputMode="tel" autoComplete="tel" maxLength={11} placeholder="01XXXXXXXXX" onChange={(event) => update('payerNumber', event.target.value.replace(/\D/g, ''))} required />
+                <div className="checkout-popup-actions"><button type="button" className="ghost-button" onClick={() => setPopupStep('methods')}>Back</button><button type="button" disabled={!/^01[3-9][0-9]{8}$/.test(cleanPayerNumber)} onClick={() => setPopupStep('instructions')}>Next</button></div>
               </div>
             ) : null}
             {popupStep === 'instructions' ? (
@@ -1942,27 +2023,35 @@ function CheckoutForm({ websites, onSubmit, onPollStatus, message }) {
                 <div className="checkout-wallet-box">
                   <span>Send money to this merchant number</span>
                   <strong>{selectedWallet?.number || 'not configured'}</strong>
-                  <button type="button" className="ghost-button small" onClick={() => copyText(selectedWallet?.number || '')}>Copy number</button>
+                  <button type="button" className="ghost-button small" onClick={async () => { await copyText(selectedWallet?.number || ''); setCopied(true); }}>{copied ? 'Copied' : 'Copy number'}</button>
                 </div>
                 <div className="checkout-tutorial">
                   <div><b>1</b><span>Open {selectedWallet?.label} app and choose {selectedWallet?.action}.</span></div>
                   <div><b>2</b><span>Send exactly {formatMoney(form.amount)} to {selectedWallet?.number}.</span></div>
-                  <div><b>3</b><span>GatewayFlow Android listens for SMS and matches sender {cleanPayerNumber}, amount, and time.</span></div>
+                  <div><b>3</b><span>Return here and confirm once you have paid. Never share your PIN or OTP.</span></div>
                 </div>
-                <button type="button" disabled={submitting || cleanPayerNumber.length < 10} onClick={submitPopup}>{submitting ? 'Starting...' : 'I have paid'}</button>
-                <small className="checkout-popup-note">The popup waits up to 2 minutes for the Android SMS server confirmation.</small>
+                <button type="button" disabled={submitting || !/^01[3-9][0-9]{8}$/.test(cleanPayerNumber)} onClick={submitPopup}>{submitting ? 'Starting...' : 'I have paid'}</button>
+                <small className="checkout-popup-note">We check for a matching SMS for two minutes. If it is delayed, keep your payment receipt.</small>
               </div>
             ) : null}
             {popupStep === 'waiting' ? (
-              <div className="gateway-result waiting">
-                <span className="gateway-beep">BEEP</span>
-                <h3>Waiting for Android SMS</h3>
+              <div className="gateway-result waiting" role="status" aria-live="polite">
+                <span className="gateway-beep" aria-hidden="true">…</span>
+                <h3>Checking your payment</h3>
                 <p>{popupMessage}</p>
                 <strong>{minuteText}</strong>
               </div>
             ) : null}
+            {popupStep === 'pending' ? (
+              <div className="gateway-result waiting" role="status">
+                <span aria-hidden="true">…</span><h3>Payment pending</h3><p>{popupMessage}</p>
+                {requestId && <small>Request: {requestId}</small>}
+                <button type="button" disabled={!requestId || submitting} onClick={checkAgain}>{submitting ? 'Checking…' : 'Check status'}</button>
+                <button type="button" className="ghost-button" onClick={closePopup}>Close</button>
+              </div>
+            ) : null}
             {popupStep === 'success' ? (
-              <div className="gateway-result success"><span>OK</span><h3>Payment Successful</h3><p>{popupMessage || 'Server confirmed the matching SMS payment.'}</p><button type="button" onClick={() => setPopupOpen(false)}>Done</button></div>
+              <div className="gateway-result success"><span>OK</span><h3>Payment Successful</h3><p>{popupMessage || 'Server confirmed the matching SMS payment.'}</p><button type="button" onClick={closePopup}>Done</button></div>
             ) : null}
             {popupStep === 'failed' ? (
               <div className="gateway-result failed"><span>!</span><h3>Payment Failed</h3><p>{popupMessage}</p><button type="button" onClick={() => setPopupStep('methods')}>Try Again</button></div>
@@ -2223,7 +2312,10 @@ function resolveApiBaseUrl(value) {
   if (/^https?:\/\//i.test(configured)) return configured;
   if (configured && configured.startsWith('/')) return configured;
   if (configured) return FALLBACK_GATEWAY_API_URL;
-  return window.location.origin.replace(/\/+$/, '');
+  const origin = window.location.origin.replace(/\/+$/, '');
+  const host = window.location.hostname.toLowerCase();
+  if (host.includes('gateway-client') || host.endsWith('.vercel.app')) return FALLBACK_GATEWAY_API_URL;
+  return origin;
 }
 function normalizePortalData(data) {
   return {
